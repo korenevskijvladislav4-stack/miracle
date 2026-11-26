@@ -144,10 +144,15 @@ class Texts:
         self.db = db
         self.languages: dict[str, str] = {}
         self.overrides: dict[tuple[str, str], str] = {}
+        self.images: dict[tuple[str, str], bytes] = {}
+        # file_id загруженной картинки: (id бота, язык, ключ) -> file_id. У каждого бота свой.
+        self.file_ids: dict[tuple[int, str, str], str] = {}
 
     async def load(self) -> None:
         self.languages = {r["code"]: r["title"] for r in await self.db.list_languages()}
         self.overrides = {(r["language"], r["key"]): r["value"] for r in await self.db.list_texts()}
+        self.images = {(r["language"], r["key"]): bytes(r["data"]) for r in await self.db.list_images()}
+        self.file_ids.clear()
 
     @staticmethod
     def default(language: str, key: str) -> str:
@@ -167,6 +172,23 @@ class Texts:
     async def reset(self, language: str, key: str) -> None:
         await self.db.delete_text(language, key)
         self.overrides.pop((language, key), None)
+
+    def image(self, language: str | None, key: str) -> bytes | None:
+        return self.images.get((language or "en", key))
+
+    def _forget_file_ids(self, language: str, key: str) -> None:
+        for k in [k for k in self.file_ids if k[1:] == (language, key)]:
+            del self.file_ids[k]
+
+    async def set_image(self, language: str, key: str, data: bytes) -> None:
+        await self.db.set_image(language, key, data)
+        self.images[(language, key)] = data
+        self._forget_file_ids(language, key)
+
+    async def delete_image(self, language: str, key: str) -> None:
+        await self.db.delete_image(language, key)
+        self.images.pop((language, key), None)
+        self._forget_file_ids(language, key)
 
     async def add_language(self, code: str, title: str) -> bool:
         if not await self.db.add_language(code, title):

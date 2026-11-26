@@ -20,7 +20,7 @@ from aiogram.types import (
 
 from .config import Config, parse_channel_id
 from .db import Database
-from .handlers import is_subscribed
+from .handlers import is_subscribed, send_text
 from .manager import BotManager
 from .texts import KEY_LABELS, Texts
 
@@ -52,6 +52,13 @@ class FindUser(StatesGroup):
 
 class EditText(StatesGroup):
     value = State()
+
+
+class EditImage(StatesGroup):
+    photo = State()
+
+
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # лимит Telegram на отправку фото
 
 
 class AddLanguage(StatesGroup):
@@ -457,28 +464,36 @@ def build_admin_router(cfg: Config) -> Router:
             await callback.answer("Язык не найден")
             return
         rows = [
-            [(("✏️ " if texts.is_overridden(language, key) else "") + label, f"tk:{language}:{key}")]
+            [(
+                ("✏️ " if texts.is_overridden(language, key) else "")
+                + ("🖼 " if texts.image(language, key) else "")
+                + label,
+                f"tk:{language}:{key}",
+            )]
             for key, label in KEY_LABELS.items()
         ]
         await show(
             callback,
             f"<b>{escape(texts.languages[language])}</b> (<code>{language}</code>)\n\n"
-            "✏️ — фраза изменена относительно стандартной.",
+            "✏️ — фраза изменена относительно стандартной.\n🖼 — к фразе прикреплена картинка.",
             kb(*rows, [("🗑 Удалить язык", f"lang_del:{language}")], [("« Языки", "texts")]),
         )
 
     async def text_card(event, texts: Texts, language: str, key: str) -> None:
         back = ("« Назад", f"tl:{language}")
         state_note = "изменён" if texts.is_overridden(language, key) else "стандартный"
-        await show(
-            event,
-            f"<b>{text_label(language, key)}</b> — {state_note}\n"
-            f"────────────\n{texts.get(language, key)}",
-            kb(
-                [("✏️ Изменить", f"te:{language}:{key}"), ("↩️ Сбросить", f"tr:{language}:{key}")],
-                [back],
-            ),
-        )
+        rows = [[("✏️ Изменить", f"te:{language}:{key}"), ("↩️ Сбросить", f"tr:{language}:{key}")]]
+        head = f"<b>{text_label(language, key)}</b> — {state_note}"
+        if not key.startswith("btn_"):  # к кнопкам картинку не прикрепить
+            has_image = texts.image(language, key) is not None
+            head += "\nКартинка: " + ("есть 🖼" if has_image else "нет")
+            rows.append(
+                [("🖼 Заменить картинку" if has_image else "🖼 Добавить картинку", f"ti:{language}:{key}")]
+                + ([("❌ Убрать картинку", f"tid:{language}:{key}")] if has_image else [])
+            )
+            rows.append([("👁 Как увидит пользователь", f"tp:{language}:{key}")])
+        rows.append([back])
+        await show(event, f"{head}\n────────────\n{texts.get(language, key)}", kb(*rows))
 
     def parse_ref(data: str) -> tuple[str, str]:
         _, language, key = data.split(":", 2)
@@ -533,6 +548,69 @@ def build_admin_router(cfg: Config) -> Router:
         await state.clear()
         await message.answer("Сохранено ✅ Изменение уже действует в ботах на этом языке.")
         await text_card(message, texts, language, key)
+
+    # картинки к фразам
+
+    def valid_image_ref(texts: Texts, language: str, key: str) -> bool:
+        return valid_text_ref(texts, language, key) and not key.startswith("btn_")
+
+    @router.callback_query(F.data.startswith("ti:"))
+    async def on_image_edit(callback: CallbackQuery, state: FSMContext, texts: Texts) -> None:
+        language, key = parse_ref(callback.data)
+        if not valid_image_ref(texts, language, key):
+            await callback.answer("Текст не найден")
+            return
+        await state.set_state(EditImage.photo)
+        await state.update_data(language=language, key=key)
+        await show(
+            callback,
+            f"<b>{text_label(language, key)}</b>\n\nПришлите картинку (фото или файл-изображение, "
+            "до 10 МБ). Бот будет отправлять её вместе с этой фразой: текст станет подписью "
+            "к картинке, кнопки останутся под ней.",
+            kb([("Отмена", f"tk:{language}:{key}")]),
+        )
+
+    @router.message(EditImage.photo, F.photo | F.document)
+    async def on_image_value(message: Message, state: FSMContext, bot: Bot, texts: Texts) -> None:
+        if message.photo:
+            file = message.photo[-1]  # самый большой размер
+        elif (message.document.mime_type or "").startswith("image/"):
+            file = message.document
+        else:
+            await message.answer("Это не изображение. Пришлите картинку.")
+            return
+        if (file.file_size or 0) > MAX_IMAGE_BYTES:
+            await message.answer("Картинка больше 10 МБ — Telegram её не отправит. Пришлите поменьше.")
+            return
+        data = await state.get_data()
+        language, key = data["language"], data["key"]
+        buffer = await bot.download(file)
+        await texts.set_image(language, key, buffer.read())
+        await state.clear()
+        await message.answer("Картинка сохранена ✅ Боты на этом языке уже отправляют её с фразой.")
+        await text_card(message, texts, language, key)
+
+    @router.message(EditImage.photo)
+    async def on_image_wrong(message: Message) -> None:
+        await message.answer("Жду картинку. Пришлите фото или нажмите «Отмена».")
+
+    @router.callback_query(F.data.startswith("tid:"))
+    async def on_image_delete(callback: CallbackQuery, texts: Texts) -> None:
+        language, key = parse_ref(callback.data)
+        if not valid_image_ref(texts, language, key):
+            await callback.answer("Текст не найден")
+            return
+        await texts.delete_image(language, key)
+        await text_card(callback, texts, language, key)
+
+    @router.callback_query(F.data.startswith("tp:"))
+    async def on_preview(callback: CallbackQuery, texts: Texts) -> None:
+        language, key = parse_ref(callback.data)
+        if not valid_image_ref(texts, language, key):
+            await callback.answer("Текст не найден")
+            return
+        await send_text(callback.message, texts, language, key)
+        await callback.answer()
 
     # языки
 

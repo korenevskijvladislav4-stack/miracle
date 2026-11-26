@@ -2,8 +2,15 @@ import logging
 import re
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from .db import Database
 from .texts import Texts
@@ -13,6 +20,43 @@ log = logging.getLogger(__name__)
 MEMBER_STATUSES = {"member", "administrator", "creator"}
 REF_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # допустимый параметр deep link в Telegram
 CODE_RE = re.compile(r"\S{3,32}")
+CAPTION_LIMIT = 1024  # лимит подписи к фото в Telegram
+
+
+async def send_text(
+    message: Message,
+    texts: Texts,
+    language: str,
+    key: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
+    """Отправляет фразу; если к ней в админке привязана картинка — вместе с ней.
+
+    Длинный текст (больше лимита подписи) уходит отдельным сообщением после картинки.
+    Картинка загружается в Telegram один раз на бота, дальше шлётся по file_id.
+    """
+    text = texts.get(language, key)
+    image = texts.image(language, key)
+    if image is None:
+        await message.answer(text, reply_markup=reply_markup)
+        return
+    fits = len(text) <= CAPTION_LIMIT
+    caption, markup = (text, reply_markup) if fits else (None, None)
+    cache_key = (message.bot.id, language, key)
+    sent = None
+    if file_id := texts.file_ids.get(cache_key):
+        try:
+            sent = await message.answer_photo(file_id, caption=caption, reply_markup=markup)
+        except TelegramBadRequest:  # file_id устарел — загрузим заново
+            texts.file_ids.pop(cache_key, None)
+    if sent is None:
+        sent = await message.answer_photo(
+            BufferedInputFile(image, "image.jpg"), caption=caption, reply_markup=markup
+        )
+        if sent.photo:
+            texts.file_ids[cache_key] = sent.photo[-1].file_id
+    if not fits:
+        await message.answer(text, reply_markup=reply_markup)
 
 
 def subscribe_kb(texts: Texts, language: str, channel_url: str) -> InlineKeyboardMarkup:
@@ -54,9 +98,8 @@ def build_user_router() -> Router:
     router.message.filter(F.chat.type == "private")
 
     def ask_subscription(message: Message, texts: Texts, language: str, channel_url: str):
-        return message.answer(
-            texts.get(language, "sub_prompt"),
-            reply_markup=subscribe_kb(texts, language, channel_url),
+        return send_text(
+            message, texts, language, "sub_prompt", subscribe_kb(texts, language, channel_url)
         )
 
     @router.message(CommandStart())
@@ -74,14 +117,14 @@ def build_user_router() -> Router:
             await db.touch_user(user.id, source, user.username, parse_ref(command.args))
             if await db.get_participant(user.id):
                 # Участвует (в этом или в другом боте) — повторная регистрация не создаётся
-                await message.answer(texts.get(language, "already"))
+                await send_text(message, texts, language, "already")
             elif (await db.get_user(user.id, source))["awaiting_code"]:
-                await message.answer(texts.get(language, "subscribed"))
+                await send_text(message, texts, language, "subscribed")
             else:
                 await ask_subscription(message, texts, language, channel_url)
         except Exception:
             log.exception("start failed (pool %s)", source)
-            await message.answer(texts.get(language, "error"))
+            await send_text(message, texts, language, "error")
 
     @router.callback_query(F.data == "check")
     async def on_check(
@@ -98,20 +141,20 @@ def build_user_router() -> Router:
         try:
             await db.touch_user(user.id, source, user.username)
             if await db.get_participant(user.id):
-                await callback.message.answer(texts.get(language, "already"))
+                await send_text(callback.message, texts, language, "already")
             elif not await is_subscribed(bot, channel_id, user.id):
-                await callback.message.answer(
-                    texts.get(language, "not_subscribed"),
-                    reply_markup=subscribe_kb(texts, language, channel_url),
+                await send_text(
+                    callback.message, texts, language, "not_subscribed",
+                    subscribe_kb(texts, language, channel_url),
                 )
             else:
                 await db.set_awaiting_code(user.id, source)
-                await callback.message.answer(texts.get(language, "subscribed"))
+                await send_text(callback.message, texts, language, "subscribed")
         except Exception:
             log.exception("subscription check failed (pool %s)", source)
-            await callback.message.answer(
-                texts.get(language, "error"),
-                reply_markup=subscribe_kb(texts, language, channel_url),
+            await send_text(
+                callback.message, texts, language, "error",
+                subscribe_kb(texts, language, channel_url),
             )
         await callback.answer()
 
@@ -124,7 +167,7 @@ def build_user_router() -> Router:
             user = message.from_user
             await db.touch_user(user.id, source, user.username)
             if await db.get_participant(user.id):
-                await message.answer(texts.get(language, "already"))
+                await send_text(message, texts, language, "already")
                 return
             row = await db.get_user(user.id, source)
             if not row["awaiting_code"]:
@@ -132,16 +175,16 @@ def build_user_router() -> Router:
                 return
             code = parse_code(message.text)
             if not code:
-                await message.answer(texts.get(language, "code_invalid"))
+                await send_text(message, texts, language, "code_invalid")
             elif await db.register(
                 user.id, user.username, user.full_name, language, source, code, row["ref"]
             ):
-                await message.answer(texts.get(language, "registered"))
+                await send_text(message, texts, language, "registered")
             else:  # параллельная регистрация в другом боте успела раньше
-                await message.answer(texts.get(language, "already"))
+                await send_text(message, texts, language, "already")
         except Exception:
             # При ошибке участие не создаётся: register() — последняя операция
             log.exception("message handling failed (pool %s)", source)
-            await message.answer(texts.get(language, "error"))
+            await send_text(message, texts, language, "error")
 
     return router

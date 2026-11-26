@@ -32,6 +32,14 @@ CREATE TABLE IF NOT EXISTS texts (
     PRIMARY KEY (language, key)
 );
 
+-- Картинки к фразам. Хранятся байтами: file_id у каждого бота свой.
+CREATE TABLE IF NOT EXISTS images (
+    language TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    data     BLOB NOT NULL,
+    PRIMARY KEY (language, key)
+);
+
 -- Все, кто нажал Start в каком-либо боте (воронка)
 CREATE TABLE IF NOT EXISTS users (
     telegram_id    INTEGER NOT NULL,
@@ -180,6 +188,7 @@ class Database:
     async def delete_language(self, code: str) -> None:
         await self.conn.execute("DELETE FROM languages WHERE code = ?", (code,))
         await self.conn.execute("DELETE FROM texts WHERE language = ?", (code,))
+        await self.conn.execute("DELETE FROM images WHERE language = ?", (code,))
         await self.conn.commit()
 
     async def list_texts(self) -> list[aiosqlite.Row]:
@@ -194,6 +203,19 @@ class Database:
 
     async def delete_text(self, language: str, key: str) -> None:
         await self._write("DELETE FROM texts WHERE language = ? AND key = ?", (language, key))
+
+    async def list_images(self) -> list[aiosqlite.Row]:
+        return await self._all("SELECT * FROM images")
+
+    async def set_image(self, language: str, key: str, data: bytes) -> None:
+        await self._write(
+            "INSERT INTO images (language, key, data) VALUES (?, ?, ?) "
+            "ON CONFLICT (language, key) DO UPDATE SET data = excluded.data",
+            (language, key, data),
+        )
+
+    async def delete_image(self, language: str, key: str) -> None:
+        await self._write("DELETE FROM images WHERE language = ? AND key = ?", (language, key))
 
     # --- users -----------------------------------------------------------
 

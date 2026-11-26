@@ -7,10 +7,10 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.methods import GetChatMember, GetMe, SendDocument, SendMessage
+from aiogram.methods import GetChatMember, GetFile, GetMe, SendDocument, SendMessage, SendPhoto
 from aiogram.types import (
     CallbackQuery, Chat, ChatMemberLeft, ChatMemberMember, ChatMemberOwner,
-    Message, Update, User,
+    File, Message, PhotoSize, Update, User,
 )
 
 from bot.admin import build_admin_router
@@ -37,7 +37,7 @@ class FakeSession(BaseSession):
         pass
 
     async def stream_content(self, *args, **kwargs):
-        yield b""
+        yield b"IMAGE-BYTES"
 
     async def make_request(self, bot, method, timeout=None):
         self.sent.append(method)
@@ -52,6 +52,12 @@ class FakeSession(BaseSession):
             return ChatMemberLeft(user=user)
         if isinstance(method, GetMe):
             return User(id=bot.id, is_bot=True, first_name="b", username="new_bot")
+        if isinstance(method, GetFile):
+            return File(file_id=method.file_id, file_unique_id="u", file_path="photos/1.jpg")
+        if isinstance(method, SendPhoto):
+            n = sum(isinstance(m, SendPhoto) for m in self.sent)
+            return Message(message_id=1, date=NOW, chat=Chat(id=method.chat_id, type="private"),
+                           photo=[PhotoSize(file_id=f"fid{n}", file_unique_id="u", width=1, height=1)])
         if isinstance(method, (SendMessage, SendDocument)):
             return Message(message_id=1, date=NOW, chat=Chat(id=method.chat_id, type="private"))
         return True
@@ -75,6 +81,13 @@ class Client:
         self.n += 1
         msg = Message(message_id=self.n, date=NOW, chat=Chat(id=uid, type="private"),
                       from_user=self._user(uid), text=text)
+        await self.dp.feed_update(self.bot, Update(update_id=self.n, message=msg), **self.data)
+
+    async def photo(self, uid: int):
+        self.n += 1
+        msg = Message(message_id=self.n, date=NOW, chat=Chat(id=uid, type="private"),
+                      from_user=self._user(uid),
+                      photo=[PhotoSize(file_id="admin_fid", file_unique_id="a", width=1, height=1)])
         await self.dp.feed_update(self.bot, Update(update_id=self.n, message=msg), **self.data)
 
     async def click(self, uid: int, data: str):
@@ -352,3 +365,46 @@ async def test_migrates_database_without_bot_language(tmp_path):
     await db.set_awaiting_code(1, "RU")
     assert await db.register(1, "u", "U", "en", "RU", "CODE", "ref1")
     await db.close()
+
+
+async def test_image_attached_to_text(env):
+    db, texts, user_client = env
+    cfg = Config("1:x", frozenset({ADMIN_ID}), "")
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(build_admin_router(cfg))
+    admin = Client(dp, make_bot(100), dict(db=db, texts=texts, manager=BotManager(db, texts)))
+
+    await admin.click(ADMIN_ID, "ti:ru:sub_prompt")
+    await admin.photo(ADMIN_ID)
+    assert texts.image("ru", "sub_prompt") == b"IMAGE-BYTES"
+    assert "Картинка: есть" in admin.session.texts()[-1]
+    await admin.click(ADMIN_ID, "ti:ru:btn_check")  # к кнопкам картинку не прикрепить
+    assert texts.image("ru", "btn_check") is None
+
+    # пользователь получает фото с текстом в подписи и кнопками под ним
+    ru = user_client("RU", 9001)
+    await ru.message(1, "/start")
+    photos = [m for m in ru.session.sent if isinstance(m, SendPhoto)]
+    assert len(photos) == 1 and ru.session.texts() == []
+    assert photos[0].caption == DEFAULTS["ru"]["sub_prompt"]
+    assert photos[0].photo.data == b"IMAGE-BYTES"
+    assert photos[0].reply_markup.inline_keyboard[1][0].callback_data == "check"
+
+    # повторно картинка не загружается, а уходит по file_id этого бота
+    await ru.message(2, "/start")
+    assert [m for m in ru.session.sent if isinstance(m, SendPhoto)][-1].photo == "fid1"
+
+    # картинка переживает перезапуск; длинный текст уходит отдельно после картинки
+    reloaded = Texts(db)
+    await reloaded.load()
+    assert reloaded.image("ru", "sub_prompt") == b"IMAGE-BYTES"
+    await texts.set("ru", "sub_prompt", "x" * 1500)
+    await ru.message(3, "/start")
+    assert ru.session.sent[-2].caption is None and ru.session.sent[-2].reply_markup is None
+    assert ru.session.texts()[-1] == "x" * 1500
+    assert ru.session.sent[-1].reply_markup is not None
+
+    await admin.click(ADMIN_ID, "tid:ru:sub_prompt")
+    assert texts.image("ru", "sub_prompt") is None
+    await ru.message(4, "/start")
+    assert isinstance(ru.session.sent[-1], SendMessage)
