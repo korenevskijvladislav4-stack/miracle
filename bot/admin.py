@@ -37,11 +37,28 @@ class AddBot(StatesGroup):
     source = State()
     token = State()
     language = State()
+    platform = State()
     channel_id = State()
     channel_url = State()
 
 
+PLATFORMS = {"telegram": "Telegram-канал", "instagram": "Instagram"}
+URL_RE = {
+    "telegram": re.compile(r"^https://t\.me/\S+$"),
+    "instagram": re.compile(r"^https://(www\.)?instagram\.com/\S+$"),
+}
+
+
+def platform_kb(prefix: str, cancel: str) -> InlineKeyboardMarkup:
+    return kb(
+        [("📢 Telegram-канал (подписка проверяется)", f"{prefix}telegram")],
+        [("📸 Instagram (без проверки)", f"{prefix}instagram")],
+        [("Отмена", cancel)],
+    )
+
+
 class EditChannel(StatesGroup):
+    platform = State()
     channel_id = State()
     channel_url = State()
 
@@ -189,8 +206,9 @@ def build_admin_router(cfg: Config) -> Router:
         rows = []
         for b in await db.list_bots():
             mark = "🟢" if manager.is_running(b["source"]) else ("🔴" if b["is_active"] else "⏸")
+            ig = " · IG" if b["platform"] == "instagram" else ""
             rows.append(
-                [(f"{mark} {b['source']} · {b['language']} — @{b['username']}", f"bot:{b['source']}")]
+                [(f"{mark} {b['source']} · {b['language']}{ig} — @{b['username']}", f"bot:{b['source']}")]
             )
         await show(
             callback,
@@ -210,18 +228,22 @@ def build_admin_router(cfg: Config) -> Router:
         else:
             status = "⏸ выключен"
         count = len(await db.list_participants(source))
+        if b["platform"] == "instagram":
+            where = "Площадка: Instagram — подписка не проверяется\n"
+        else:
+            where = f"Площадка: Telegram-канал <code>{escape(b['channel_id'])}</code>\n"
         await show(
             event,
             f"<b>Бот {escape(source)}</b> — @{escape(b['username'] or '?')}\n\n"
             f"Статус: {status}\n"
             f"Язык: {escape(texts.languages.get(b['language'], b['language']))}\n"
-            f"Канал: <code>{escape(b['channel_id'])}</code>\n"
+            f"{where}"
             f"Ссылка: {escape(b['channel_url'])}\n"
             f"Участников в пуле: {count}\n\n"
             f"Ссылка с меткой источника:\n<code>https://t.me/{escape(b['username'] or '')}?start=МЕТКА</code>",
             kb(
                 [("⏸ Выключить" if b["is_active"] else "▶️ Включить", f"bot_toggle:{source}")],
-                [("🌐 Изменить язык", f"bot_lang:{source}"), ("✏️ Изменить канал", f"bot_chan:{source}")],
+                [("🌐 Изменить язык", f"bot_lang:{source}"), ("✏️ Площадка и ссылка", f"bot_chan:{source}")],
                 [("🗑 Удалить", f"bot_del:{source}")],
                 [("« Боты", "bots")],
             ),
@@ -293,7 +315,7 @@ def build_admin_router(cfg: Config) -> Router:
         await state.set_state(AddBot.source)
         await show(
             callback,
-            "<b>Новый бот · шаг 1/5</b>\n\nПришлите код пула (source_channel), "
+            "<b>Новый бот · шаг 1</b>\n\nПришлите код пула (source_channel), "
             "например <code>RU</code>, <code>EN</code>, <code>PT</code>, <code>ES</code>.\n"
             "Латиница и цифры, до 10 символов.",
             CANCEL,
@@ -311,7 +333,7 @@ def build_admin_router(cfg: Config) -> Router:
         await state.update_data(source=source)
         await state.set_state(AddBot.token)
         await message.answer(
-            "<b>Шаг 2/5</b>\n\nПришлите токен бота от @BotFather. "
+            "<b>Шаг 2</b>\n\nПришлите токен бота от @BotFather. "
             "Сообщение с токеном я удалю из чата.",
             reply_markup=CANCEL,
         )
@@ -338,7 +360,7 @@ def build_admin_router(cfg: Config) -> Router:
         await state.set_state(AddBot.language)
         rows = [[(title, f"al:{code}")] for code, title in texts.languages.items()]
         await message.answer(
-            f"Бот найден: @{me.username}\n\n<b>Шаг 3/5</b>\n\n"
+            f"Бот найден: @{me.username}\n\n<b>Шаг 3</b>\n\n"
             "Выберите язык бота. Бот будет отвечать только на нём.",
             reply_markup=kb(*rows, [("Отмена", "menu")]),
         )
@@ -349,18 +371,48 @@ def build_admin_router(cfg: Config) -> Router:
         if code not in texts.languages:
             await callback.answer("Язык не найден")
             return
-        username = (await state.get_data())["username"]
         await state.update_data(language=code)
-        await state.set_state(AddBot.channel_id)
+        await state.set_state(AddBot.platform)
         await show(
             callback,
-            f"Язык: {escape(texts.languages[code])}\n\n<b>Шаг 4/5</b>\n\n"
-            "Пришлите канал для проверки подписки: <code>@username</code> "
-            "или числовой id (<code>-100…</code>).\n\n"
-            f"⚠️ @{username} должен быть администратором этого канала, "
-            "иначе проверка подписки не работает.",
-            CANCEL,
+            f"Язык: {escape(texts.languages[code])}\n\n<b>Шаг 4</b>\n\n"
+            "Куда бот ведёт пользователей подписываться?\n\n"
+            "• <b>Telegram-канал</b> — бот проверяет подписку.\n"
+            "• <b>Instagram</b> — проверки нет, пользователь просто нажимает «Я подписался».",
+            platform_kb("ap:", "menu"),
         )
+
+    async def ask_channel(event, state: FSMContext, platform: str, editing: bool) -> None:
+        """Следующий вопрос после выбора площадки."""
+        await state.update_data(platform=platform)
+        if platform == "instagram":
+            await state.update_data(channel_id="")
+            await state.set_state(EditChannel.channel_url if editing else AddBot.channel_url)
+            text = (
+                ("" if editing else "<b>Шаг 5 — последний</b>\n\n")
+                + "Пришлите ссылку на Instagram для кнопки «Открыть Instagram», например "
+                "<code>https://www.instagram.com/royalpartners</code>.\n\n"
+                "Подписка проверяться не будет."
+            )
+        else:
+            username = (await state.get_data()).get("username")
+            await state.set_state(EditChannel.channel_id if editing else AddBot.channel_id)
+            text = (
+                ("" if editing else "<b>Шаг 5</b>\n\n")
+                + "Пришлите канал для проверки подписки: <code>@username</code> "
+                "или числовой id (<code>-100…</code>).\n\n"
+                f"⚠️ {'@' + username if username else 'Бот'} должен быть администратором "
+                "этого канала, иначе проверка подписки не работает."
+            )
+        await show(event, text, CANCEL)
+
+    @router.callback_query(AddBot.platform, F.data.startswith("ap:"))
+    async def add_bot_platform(callback: CallbackQuery, state: FSMContext) -> None:
+        platform = callback.data.split(":", 1)[1]
+        if platform not in PLATFORMS:
+            await callback.answer("Неизвестная площадка")
+            return
+        await ask_channel(callback, state, platform, editing=False)
 
     def read_channel_id(text: str) -> str | None:
         value = text.strip()
@@ -379,7 +431,7 @@ def build_admin_router(cfg: Config) -> Router:
         editing = await state.get_state() == EditChannel.channel_id.state
         await state.set_state(EditChannel.channel_url if editing else AddBot.channel_url)
         await message.answer(
-            ("" if editing else "<b>Шаг 5/5</b>\n\n")
+            ("" if editing else "<b>Шаг 6 — последний</b>\n\n")
             + "Пришлите ссылку для кнопки «Подписаться», например <code>https://t.me/channel</code>.",
             reply_markup=CANCEL,
         )
@@ -406,18 +458,23 @@ def build_admin_router(cfg: Config) -> Router:
         message: Message, state: FSMContext, db: Database, manager: BotManager
     ) -> None:
         url = message.text.strip()
-        if not re.match(r"^https://t\.me/\S+$", url):
-            await message.answer("Ссылка должна начинаться с <code>https://t.me/</code>.", reply_markup=CANCEL)
-            return
         data = await state.get_data()
+        platform = data.get("platform", "telegram")
+        if not URL_RE[platform].match(url):
+            prefix = "https://t.me/" if platform == "telegram" else "https://www.instagram.com/"
+            await message.answer(
+                f"Ссылка должна начинаться с <code>{prefix}</code>.", reply_markup=CANCEL
+            )
+            return
         editing = await state.get_state() == EditChannel.channel_url.state
         source = data["source"]
         if editing:
-            await db.update_bot_channel(source, data["channel_id"], url)
-            head = f"Канал бота <b>{escape(source)}</b> обновлён."
+            await db.update_bot_channel(source, data["channel_id"], url, platform)
+            head = f"Бот <b>{escape(source)}</b>: площадка — {PLATFORMS[platform]}, ссылка обновлена."
         else:
             if not await db.add_bot(
-                source, data["token"], data["username"], data["channel_id"], url, data["language"]
+                source, data["token"], data["username"], data["channel_id"], url,
+                data["language"], platform,
             ):
                 await state.clear()
                 await message.answer(
@@ -429,20 +486,29 @@ def build_admin_router(cfg: Config) -> Router:
         row = await db.get_bot(source)
         if row["is_active"]:
             await manager.start(row)
-        warning = await channel_warning(row["token"], row["channel_id"])
+        warning = (
+            await channel_warning(row["token"], row["channel_id"]) if platform == "telegram" else ""
+        )
         await message.answer(head + warning, reply_markup=kb([("Открыть бота", f"bot:{source}")], BACK_MENU))
 
     @router.callback_query(F.data.startswith("bot_chan:"))
     async def on_bot_chan(callback: CallbackQuery, state: FSMContext) -> None:
         source = callback.data.split(":", 1)[1]
-        await state.set_state(EditChannel.channel_id)
+        await state.set_state(EditChannel.platform)
         await state.update_data(source=source)
         await show(
             callback,
-            f"<b>Канал бота {escape(source)}</b>\n\nПришлите новый канал: "
-            "<code>@username</code> или id (<code>-100…</code>).",
-            CANCEL,
+            f"<b>Площадка бота {escape(source)}</b>\n\nКуда бот ведёт пользователей подписываться?",
+            platform_kb("cp:", f"bot:{source}"),
         )
+
+    @router.callback_query(EditChannel.platform, F.data.startswith("cp:"))
+    async def edit_bot_platform(callback: CallbackQuery, state: FSMContext) -> None:
+        platform = callback.data.split(":", 1)[1]
+        if platform not in PLATFORMS:
+            await callback.answer("Неизвестная площадка")
+            return
+        await ask_channel(callback, state, platform, editing=True)
 
     # --- тексты и языки ---------------------------------------------------
 
@@ -788,6 +854,8 @@ def build_admin_router(cfg: Config) -> Router:
         for p in await db.list_participants():
             bot = manager.bot(p["source_channel"]) if manager.is_running(p["source_channel"]) else None
             row = await db.get_bot(p["source_channel"])
+            if row and row["platform"] == "instagram":
+                continue  # подписку в Instagram проверить нельзя
             if not bot or not row:
                 skipped.add(p["source_channel"])
                 continue

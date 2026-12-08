@@ -33,6 +33,16 @@ DEFAULTS = {
             "<b>Ты уже участвуешь в MIRACLE GLOW ✨</b>\n\nПовторная регистрация не требуется."
         ),
         "error": "<b>Что-то пошло не так</b>\n\nПопробуй еще раз.",
+        "ig_sub_prompt": (
+            "<b>Для участия подпишись на Instagram Royal Partners</b>\n\n"
+            "Подпишись и нажми «Я подписался»."
+        ),
+        "btn_ig_subscribe": "Открыть Instagram",
+        "btn_ig_check": "Я подписался",
+        "ig_subscribed": (
+            "<b>Отлично ✨</b>\n\n"
+            "Пришли код с сайта — я зарегистрирую его в розыгрыше."
+        ),
     },
     "en": {
         "sub_prompt": (
@@ -62,6 +72,16 @@ DEFAULTS = {
             "No need to register again."
         ),
         "error": "<b>Something went wrong</b>\n\nPlease try again.",
+        "ig_sub_prompt": (
+            "<b>To take part, follow Royal Partners on Instagram</b>\n\n"
+            "Follow us and tap “I’ve followed”."
+        ),
+        "btn_ig_subscribe": "Open Instagram",
+        "btn_ig_check": "I’ve followed",
+        "ig_subscribed": (
+            "<b>Great ✨</b>\n\n"
+            "Send me the code from the website — I will register it in the giveaway."
+        ),
     },
     "pt": {
         "sub_prompt": (
@@ -91,6 +111,16 @@ DEFAULTS = {
             "Não é necessário se registrar novamente."
         ),
         "error": "<b>Algo deu errado</b>\n\nTente novamente.",
+        "ig_sub_prompt": (
+            "<b>Para participar, siga a Royal Partners no Instagram</b>\n\n"
+            "Siga o perfil e toque em «Já segui»."
+        ),
+        "btn_ig_subscribe": "Abrir Instagram",
+        "btn_ig_check": "Já segui",
+        "ig_subscribed": (
+            "<b>Ótimo ✨</b>\n\n"
+            "Envie o código do site — vou registrá-lo no sorteio."
+        ),
     },
     "es": {
         "sub_prompt": (
@@ -119,6 +149,16 @@ DEFAULTS = {
             "<b>Ya participas en MIRACLE GLOW ✨</b>\n\nNo es necesario registrarte de nuevo."
         ),
         "error": "<b>Algo salió mal</b>\n\nInténtalo de nuevo.",
+        "ig_sub_prompt": (
+            "<b>Para participar, sigue a Royal Partners en Instagram</b>\n\n"
+            "Síguenos y pulsa «Ya sigo»."
+        ),
+        "btn_ig_subscribe": "Abrir Instagram",
+        "btn_ig_check": "Ya sigo",
+        "ig_subscribed": (
+            "<b>Genial ✨</b>\n\n"
+            "Envíame el código del sitio — lo registraré en el sorteo."
+        ),
     },
 }
 
@@ -134,6 +174,10 @@ KEY_LABELS = {
     "registered": "Код зарегистрирован (успех)",
     "already": "Уже участвует",
     "error": "Техническая ошибка",
+    "ig_sub_prompt": "Instagram: просьба подписаться",
+    "btn_ig_subscribe": "Instagram: кнопка «Открыть Instagram»",
+    "btn_ig_check": "Instagram: кнопка «Я подписался»",
+    "ig_subscribed": "Instagram: просьба прислать код",
 }
 
 

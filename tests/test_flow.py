@@ -110,11 +110,14 @@ async def env(tmp_path):
     texts = Texts(db)
     await texts.load()
 
-    def user_client(source: str, bot_id: int, language: str | None = None) -> Client:
+    def user_client(
+        source: str, bot_id: int, language: str | None = None, platform: str = "telegram"
+    ) -> Client:
         dp = Dispatcher()
         dp.include_router(build_user_router())
         return Client(dp, make_bot(bot_id), dict(
             db=db, texts=texts, source=source, language=language or source.lower(),
+            platform=platform,
             channel_id=f"@ch_{source.lower()}", channel_url=f"https://t.me/ch_{source.lower()}"))
 
     yield db, texts, user_client
@@ -252,6 +255,7 @@ async def test_admin_panel(env, monkeypatch):
     await admin.message(ADMIN_ID, "br")
     await admin.message(ADMIN_ID, f"555:{'B' * 35}")
     await admin.click(ADMIN_ID, "al:pt")
+    await admin.click(ADMIN_ID, "ap:telegram")
     await admin.message(ADMIN_ID, "@royal_br")
     await admin.message(ADMIN_ID, "https://t.me/royal_br")
     row = await db.get_bot("BR")
@@ -360,7 +364,8 @@ async def test_migrates_database_without_bot_language(tmp_path):
 
     db = Database(path)
     await db.connect(DEFAULT_LANGUAGES)
-    assert (await db.get_bot("RU"))["language"] == "en"
+    bot_row = await db.get_bot("RU")
+    assert (bot_row["language"], bot_row["platform"]) == ("en", "telegram")
     await db.touch_user(1, "RU", "u", "ref1")  # новые колонки users/participants тоже на месте
     await db.set_awaiting_code(1, "RU")
     assert await db.register(1, "u", "U", "en", "RU", "CODE", "ref1")
@@ -408,3 +413,57 @@ async def test_image_attached_to_text(env):
     assert texts.image("ru", "sub_prompt") is None
     await ru.message(4, "/start")
     assert isinstance(ru.session.sent[-1], SendMessage)
+
+
+async def test_instagram_bot_skips_subscription_check(env, monkeypatch):
+    db, texts, user_client = env
+    manager = BotManager(db, texts)
+    started = []
+
+    async def fake_start(row):
+        started.append(row["platform"])
+
+    monkeypatch.setattr(manager, "start", fake_start)
+    monkeypatch.setattr("bot.admin.Bot", lambda token: make_bot(int(token.split(":")[0])))
+    cfg = Config("1:x", frozenset({ADMIN_ID}), "")
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(build_admin_router(cfg))
+    admin = Client(dp, make_bot(100), dict(db=db, texts=texts, manager=manager))
+
+    # создание: после выбора Instagram канал не спрашивается, только ссылка
+    await admin.click(ADMIN_ID, "bot_add")
+    await admin.message(ADMIN_ID, "pt")
+    await admin.message(ADMIN_ID, f"556:{'C' * 35}")
+    await admin.click(ADMIN_ID, "al:pt")
+    await admin.click(ADMIN_ID, "ap:instagram")
+    await admin.message(ADMIN_ID, "https://t.me/not_instagram")
+    assert await db.get_bot("PT") is None  # ссылка не на Instagram отклонена
+    await admin.message(ADMIN_ID, "https://www.instagram.com/royalpartners")
+    row = await db.get_bot("PT")
+    assert (row["platform"], row["channel_id"], row["channel_url"]) == (
+        "instagram", "", "https://www.instagram.com/royalpartners")
+    assert started == ["instagram"]
+    assert "⚠️" not in admin.session.texts()[-1]
+
+    # пользователь: свои тексты, «Я подписался» сразу ведёт к коду, без запроса в Telegram
+    pt = user_client("PT", 9001, platform="instagram")
+    await pt.message(1, "/start")
+    assert pt.session.texts()[-1] == DEFAULTS["pt"]["ig_sub_prompt"]
+    buttons = pt.session.sent[-1].reply_markup.inline_keyboard
+    assert (buttons[0][0].text, buttons[1][0].text) == (
+        DEFAULTS["pt"]["btn_ig_subscribe"], DEFAULTS["pt"]["btn_ig_check"])
+    await pt.click(1, "check")
+    assert pt.session.texts()[-1] == DEFAULTS["pt"]["ig_subscribed"]
+    assert not any(isinstance(m, GetChatMember) for m in pt.session.sent)
+    await pt.message(1, "IG-CODE")
+    assert pt.session.texts()[-1] == DEFAULTS["pt"]["registered"]
+    assert (await db.get_participant(1))["source_channel"] == "PT"
+
+    # площадку можно сменить обратно на Telegram-канал
+    await admin.click(ADMIN_ID, "bot_chan:PT")
+    await admin.click(ADMIN_ID, "cp:telegram")
+    await admin.message(ADMIN_ID, "@royal_pt")
+    await admin.message(ADMIN_ID, "https://t.me/royal_pt")
+    row = await db.get_bot("PT")
+    assert (row["platform"], row["channel_id"], row["channel_url"]) == (
+        "telegram", "@royal_pt", "https://t.me/royal_pt")

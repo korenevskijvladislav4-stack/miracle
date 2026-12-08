@@ -10,9 +10,10 @@ CREATE TABLE IF NOT EXISTS bots (
     source      TEXT PRIMARY KEY,
     token       TEXT NOT NULL UNIQUE,
     username    TEXT,
-    channel_id  TEXT NOT NULL,
+    channel_id  TEXT NOT NULL,                     -- пусто для Instagram
     channel_url TEXT NOT NULL,
     language    TEXT NOT NULL DEFAULT 'en',
+    platform    TEXT NOT NULL DEFAULT 'telegram',  -- telegram | instagram
     is_active   INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT NOT NULL
 );
@@ -91,6 +92,7 @@ class Database:
         # Колонки, появившиеся после первой версии базы
         for table, column, ddl in (
             ("bots", "language", "TEXT NOT NULL DEFAULT 'en'"),
+            ("bots", "platform", "TEXT NOT NULL DEFAULT 'telegram'"),
             ("users", "ref", "TEXT"),
             ("users", "awaiting_code", "INTEGER NOT NULL DEFAULT 0"),
             ("participants", "code", "TEXT"),
@@ -139,24 +141,26 @@ class Database:
         channel_id: str,
         channel_url: str,
         language: str,
+        platform: str = "telegram",
     ) -> bool:
         """False — бот с таким кодом пула или токеном уже есть."""
         try:
             await self._write(
-                "INSERT INTO bots "
-                "(source, token, username, channel_id, channel_url, language, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (source, token, username, channel_id, channel_url, language, _now()),
+                "INSERT INTO bots (source, token, username, channel_id, channel_url, "
+                "language, platform, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (source, token, username, channel_id, channel_url, language, platform, _now()),
             )
             return True
         except sqlite3.IntegrityError:
             await self.conn.rollback()
             return False
 
-    async def update_bot_channel(self, source: str, channel_id: str, channel_url: str) -> None:
+    async def update_bot_channel(
+        self, source: str, channel_id: str, channel_url: str, platform: str = "telegram"
+    ) -> None:
         await self._write(
-            "UPDATE bots SET channel_id = ?, channel_url = ? WHERE source = ?",
-            (channel_id, channel_url, source),
+            "UPDATE bots SET channel_id = ?, channel_url = ?, platform = ? WHERE source = ?",
+            (channel_id, channel_url, platform, source),
         )
 
     async def set_bot_language(self, source: str, language: str) -> None:

@@ -51,6 +51,7 @@ class BotManager:
                 texts=self.texts,
                 source=source,
                 language=row["language"],
+                platform=row["platform"],
                 channel_id=parse_channel_id(row["channel_id"]),
                 channel_url=row["channel_url"],
             ),

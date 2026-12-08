@@ -59,11 +59,27 @@ async def send_text(
         await message.answer(text, reply_markup=reply_markup)
 
 
-def subscribe_kb(texts: Texts, language: str, channel_url: str) -> InlineKeyboardMarkup:
+INSTAGRAM = "instagram"
+
+
+def sub_key(platform: str, key: str) -> str:
+    """Ключ фразы для площадки: у Instagram свои тексты шага подписки."""
+    if platform != INSTAGRAM:
+        return key
+    return {"sub_prompt": "ig_sub_prompt", "subscribed": "ig_subscribed",
+            "btn_subscribe": "btn_ig_subscribe", "btn_check": "btn_ig_check"}.get(key, key)
+
+
+def subscribe_kb(
+    texts: Texts, language: str, channel_url: str, platform: str = "telegram"
+) -> InlineKeyboardMarkup:
+    def label(key: str) -> str:
+        return texts.get(language, sub_key(platform, key))
+
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=texts.get(language, "btn_subscribe"), url=channel_url)],
-            [InlineKeyboardButton(text=texts.get(language, "btn_check"), callback_data="check")],
+            [InlineKeyboardButton(text=label("btn_subscribe"), url=channel_url)],
+            [InlineKeyboardButton(text=label("btn_check"), callback_data="check")],
         ]
     )
 
@@ -92,14 +108,18 @@ def build_user_router() -> Router:
     """Роутер бота розыгрыша. Создаётся заново для каждого бота (свой Dispatcher).
 
     Шаги: подписка на канал -> код с лендинга -> регистрация.
-    Язык (language) — настройка самого бота, пользователь его не выбирает.
+    Язык (language) и площадка (platform) — настройки самого бота.
+    Для Instagram подписка не проверяется: «Я подписался» сразу ведёт к шагу кода.
     """
     router = Router()
     router.message.filter(F.chat.type == "private")
 
-    def ask_subscription(message: Message, texts: Texts, language: str, channel_url: str):
+    def ask_subscription(
+        message: Message, texts: Texts, language: str, channel_url: str, platform: str
+    ):
         return send_text(
-            message, texts, language, "sub_prompt", subscribe_kb(texts, language, channel_url)
+            message, texts, language, sub_key(platform, "sub_prompt"),
+            subscribe_kb(texts, language, channel_url, platform),
         )
 
     @router.message(CommandStart())
@@ -111,6 +131,7 @@ def build_user_router() -> Router:
         source: str,
         language: str,
         channel_url: str,
+        platform: str = "telegram",
     ) -> None:
         try:
             user = message.from_user
@@ -119,9 +140,9 @@ def build_user_router() -> Router:
                 # Участвует (в этом или в другом боте) — повторная регистрация не создаётся
                 await send_text(message, texts, language, "already")
             elif (await db.get_user(user.id, source))["awaiting_code"]:
-                await send_text(message, texts, language, "subscribed")
+                await send_text(message, texts, language, sub_key(platform, "subscribed"))
             else:
-                await ask_subscription(message, texts, language, channel_url)
+                await ask_subscription(message, texts, language, channel_url, platform)
         except Exception:
             log.exception("start failed (pool %s)", source)
             await send_text(message, texts, language, "error")
@@ -136,31 +157,38 @@ def build_user_router() -> Router:
         language: str,
         channel_id: int | str,
         channel_url: str,
+        platform: str = "telegram",
     ) -> None:
         user = callback.from_user
         try:
             await db.touch_user(user.id, source, user.username)
             if await db.get_participant(user.id):
                 await send_text(callback.message, texts, language, "already")
-            elif not await is_subscribed(bot, channel_id, user.id):
+            elif platform != INSTAGRAM and not await is_subscribed(bot, channel_id, user.id):
                 await send_text(
                     callback.message, texts, language, "not_subscribed",
-                    subscribe_kb(texts, language, channel_url),
+                    subscribe_kb(texts, language, channel_url, platform),
                 )
             else:
                 await db.set_awaiting_code(user.id, source)
-                await send_text(callback.message, texts, language, "subscribed")
+                await send_text(callback.message, texts, language, sub_key(platform, "subscribed"))
         except Exception:
             log.exception("subscription check failed (pool %s)", source)
             await send_text(
                 callback.message, texts, language, "error",
-                subscribe_kb(texts, language, channel_url),
+                subscribe_kb(texts, language, channel_url, platform),
             )
         await callback.answer()
 
     @router.message()
     async def on_message(
-        message: Message, db: Database, texts: Texts, source: str, language: str, channel_url: str
+        message: Message,
+        db: Database,
+        texts: Texts,
+        source: str,
+        language: str,
+        channel_url: str,
+        platform: str = "telegram",
     ) -> None:
         """Любое сообщение, кроме /start: это либо код, либо повтор текущего шага."""
         try:
@@ -171,7 +199,7 @@ def build_user_router() -> Router:
                 return
             row = await db.get_user(user.id, source)
             if not row["awaiting_code"]:
-                await ask_subscription(message, texts, language, channel_url)
+                await ask_subscription(message, texts, language, channel_url, platform)
                 return
             code = parse_code(message.text)
             if not code:
